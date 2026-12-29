@@ -1,6 +1,6 @@
 # UNIMO Voice Studio - Frontend
 
-Interfaz web institucional para preparar texto, configurar voces y solicitar generación de audio TTS. Incluye vistas de podcast, biblioteca, supervisión, usuarios, servidor, modelos y perfil.
+Frontend del sistema Catrina de la Universidad Montrer. Interfaz web institucional para preparar texto, configurar voces y solicitar generación de audio TTS. Incluye vistas de podcast, biblioteca, supervisión, usuarios, servidor, modelos y perfil.
 
 > Este repositorio contiene el frontend. No incluye el servidor de API; las vistas de usuarios, historial, métricas y estado técnico muestran datos de demostración hasta conectar sus endpoints.
 
