@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { MAX_GENERATION_CHARACTERS } from '../constants'
 import type { DialogueAudioInput, GeneratedAudio } from '../services/ttsApi'
 
 interface DialogueLine {
@@ -17,21 +18,38 @@ const props = defineProps<{
 const emit = defineEmits<{
   back: []
   generate: [payload: DialogueAudioInput]
+  invalidate: []
 }>()
 
 const voiceA = ref('es_MX_1')
 const voiceB = ref('es_MX_2')
-const nextSpeaker = ref<'A' | 'B'>('A')
 const lines = ref<DialogueLine[]>([
   { id: 1, speaker: 'A', text: 'Hola Laura, ¿listas las pruebas del motor Piper TTS para la Universidad Montrer?' },
   { id: 2, speaker: 'B', text: '¡Hola Profesor! Sí, hemos generado las voces sintéticas y la pronunciación es natural.' },
 ])
 const notice = ref('')
+const characterCount = computed(() => lines.value.reduce((total, line) => total + line.text.length, 0))
+const estimatedDuration = computed(() => formatTime(Math.ceil(characterCount.value / 14)))
+const nextSpeaker = computed(() => lines.value.at(-1)?.speaker === 'A' ? 'B' : 'A')
 let nextId = 3
+
+function formatTime(seconds: number) {
+  const minutes = Math.floor(seconds / 60)
+  const remainder = Math.floor(seconds % 60)
+  return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+}
+
+function maxLengthForLine(line: DialogueLine) {
+  return Math.max(0, MAX_GENERATION_CHARACTERS - (characterCount.value - line.text.length))
+}
+
+watch([voiceA, voiceB, lines], () => {
+  notice.value = ''
+  emit('invalidate')
+}, { deep: true })
 
 function addLine() {
   lines.value.push({ id: nextId++, speaker: nextSpeaker.value, text: '' })
-  nextSpeaker.value = nextSpeaker.value === 'A' ? 'B' : 'A'
 }
 
 function removeLine(id: number) {
@@ -39,9 +57,21 @@ function removeLine(id: number) {
 }
 
 function generate() {
+  if (props.busy) return
+
+  if (characterCount.value > MAX_GENERATION_CHARACTERS) {
+    notice.value = `El diálogo supera el límite de ${MAX_GENERATION_CHARACTERS.toLocaleString('es-MX')} caracteres.`
+    return
+  }
+
+  if (lines.value.some((line) => !line.text.trim())) {
+    notice.value = 'Completa o elimina las intervenciones vacías antes de generar el podcast.'
+    return
+  }
+
   const utterances = lines.value.filter((line) => line.text.trim())
-  if (!utterances.length) {
-    notice.value = 'Agrega texto en al menos una intervención para generar el podcast.'
+  if (!utterances.some((line) => line.speaker === 'A') || !utterances.some((line) => line.speaker === 'B')) {
+    notice.value = 'Incluye al menos una intervención de cada interlocutor.'
     return
   }
 
@@ -74,8 +104,8 @@ function generate() {
         <div class="flex min-w-0 items-center gap-3">
           <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-montrer text-xs font-extrabold text-white">A</span>
           <div class="min-w-0 flex-1">
-            <label for="voice-a" class="block text-[11px] font-bold text-gray-700">Interlocutor 1 (Voz Masculina)</label>
-            <select id="voice-a" v-model="voiceA" class="mt-1 w-full rounded border border-gray-300 bg-white p-2 text-xs font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer">
+            <label for="voice-a" class="block text-[11px] font-bold text-gray-700">Interlocutor A (Profesor)</label>
+            <select id="voice-a" v-model="voiceA" :disabled="props.busy" class="mt-1 w-full rounded border border-gray-300 bg-white p-2 text-xs font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer disabled:opacity-60">
               <option value="es_MX_1">es_MX - Prof. Montrer (Masculino)</option>
               <option value="es_MX_2">es_MX - Voz Femenina (Piper)</option>
               <option value="es_ES_1">es_ES - Voz Neutra Académica</option>
@@ -86,8 +116,8 @@ function generate() {
         <div class="flex min-w-0 items-center gap-3">
           <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-black text-xs font-extrabold text-white">B</span>
           <div class="min-w-0 flex-1">
-            <label for="voice-b" class="block text-[11px] font-bold text-gray-700">Interlocutor 2 (Voz Femenina)</label>
-            <select id="voice-b" v-model="voiceB" class="mt-1 w-full rounded border border-gray-300 bg-white p-2 text-xs font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer">
+            <label for="voice-b" class="block text-[11px] font-bold text-gray-700">Interlocutor B (Estudiante)</label>
+            <select id="voice-b" v-model="voiceB" :disabled="props.busy" class="mt-1 w-full rounded border border-gray-300 bg-white p-2 text-xs font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer disabled:opacity-60">
               <option value="es_MX_2">es_MX - Alumna Montrer (Femenina)</option>
               <option value="es_MX_1">es_MX - Voz Masculina (Piper)</option>
               <option value="es_ES_1">es_ES - Voz Neutra Académica</option>
@@ -95,6 +125,11 @@ function generate() {
           </div>
         </div>
       </div>
+
+      <p class="text-xs text-gray-600" :class="characterCount > MAX_GENERATION_CHARACTERS ? 'font-semibold text-red-700' : ''">
+        {{ characterCount.toLocaleString('es-MX') }} / {{ MAX_GENERATION_CHARACTERS.toLocaleString('es-MX') }} caracteres en total
+        · Duración aproximada: ~{{ estimatedDuration }}
+      </p>
 
       <article
         v-for="line in lines"
@@ -107,25 +142,42 @@ function generate() {
         </span>
         <div class="min-w-0 flex-1 space-y-1">
           <div class="flex items-center justify-between gap-3 text-xs font-bold text-gray-600">
-            <label :for="`dialogue-${line.id}`">{{ line.speaker === 'A' ? 'Profesor (Voz A)' : 'Estudiante (Voz B)' }}</label>
-            <button type="button" class="rounded p-1 text-gray-400 transition hover:bg-white hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40" :disabled="lines.length === 1" :aria-label="`Eliminar intervención ${line.id}`" @click="removeLine(line.id)">
+            <label :for="`dialogue-speaker-${line.id}`">Intervención {{ line.id }}</label>
+            <button type="button" class="rounded p-1 text-gray-400 transition hover:bg-white hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40" :disabled="props.busy || lines.length === 1" :aria-label="`Eliminar intervención ${line.id}`" @click="removeLine(line.id)">
               <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M4 7h16M10 11v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3" />
               </svg>
             </button>
           </div>
-          <textarea :id="`dialogue-${line.id}`" v-model="line.text" rows="2" class="w-full resize-y rounded-lg border border-gray-200 bg-white p-2.5 text-sm outline-none focus:border-montrer focus:ring-1 focus:ring-montrer" :placeholder="`Intervención Voz ${line.speaker}...`" />
+          <select
+            :id="`dialogue-speaker-${line.id}`"
+            v-model="line.speaker"
+            :disabled="props.busy"
+            class="w-full rounded border border-gray-300 bg-white p-2 text-xs font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer disabled:opacity-60"
+          >
+            <option value="A">Interlocutor A · Profesor</option>
+            <option value="B">Interlocutor B · Estudiante</option>
+          </select>
+          <textarea
+            :id="`dialogue-${line.id}`"
+            v-model="line.text"
+            rows="2"
+            :maxlength="maxLengthForLine(line)"
+            :disabled="props.busy"
+            class="w-full resize-y rounded-lg border border-gray-200 bg-white p-2.5 text-sm outline-none focus:border-montrer focus:ring-1 focus:ring-montrer disabled:opacity-60"
+            :placeholder="`Texto de la intervención ${line.id}...`"
+          />
         </div>
       </article>
 
       <p v-if="notice" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">{{ notice }}</p>
 
       <div class="flex flex-col justify-between gap-3 pt-1 sm:flex-row sm:items-center">
-        <button type="button" class="inline-flex items-center justify-center gap-1.5 self-start rounded-lg border border-gray-200 bg-gray-100 px-3.5 py-2 text-xs font-bold text-gray-800 transition hover:bg-montrer-soft" @click="addLine">
+        <button type="button" class="inline-flex items-center justify-center gap-1.5 self-start rounded-lg border border-gray-200 bg-gray-100 px-3.5 py-2 text-xs font-bold text-gray-800 transition hover:bg-montrer-soft disabled:cursor-wait disabled:opacity-60" :disabled="props.busy" @click="addLine">
           <svg class="size-4 text-montrer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M12 5v14m-7-7h14" />
           </svg>
-          Añadir Intervención
+          Añadir intervención {{ nextSpeaker }} ({{ nextSpeaker === 'A' ? 'Profesor' : 'Estudiante' }})
         </button>
         <button type="button" class="inline-flex items-center justify-center gap-2 rounded-lg bg-montrer px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-montrer-dark disabled:cursor-wait disabled:opacity-60" :disabled="props.busy" @click="generate">
           <svg v-if="props.busy" class="size-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">

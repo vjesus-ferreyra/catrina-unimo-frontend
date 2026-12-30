@@ -81,6 +81,8 @@ El cliente HTTP está centralizado en [`src/services/ttsApi.ts`](./src/services/
 
 Ajusta las rutas o los formatos en `ttsApi.ts` si el backend acuerda un contrato diferente. Si `VITE_API_BASE_URL` no está configurada, las acciones de TTS muestran un error en la interfaz.
 
+El frontend limita cada generación a 20,000 caracteres en total (también sumando las intervenciones del diálogo). La duración mostrada es una estimación local basada en el texto y no sustituye la duración del audio generado; confirmen el límite con el backend al cerrar el contrato.
+
 ## Integración de usuarios
 
 El backend debe implementar estas rutas en su propio proyecto (routers/controladores, validación, persistencia y permisos). Los nombres son una propuesta para acordar entre backend y frontend, no endpoints ya disponibles:

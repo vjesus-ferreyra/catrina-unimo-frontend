@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AudioLibrary from './components/AudioLibrary.vue'
 import PodcastStudio from './components/PodcastStudio.vue'
 import PiperServerDashboard from './components/PiperServerDashboard.vue'
@@ -7,6 +7,7 @@ import ProductionDashboard from './components/ProductionDashboard.vue'
 import UserManagement from './components/UserManagement.vue'
 import UserProfile from './components/UserProfile.vue'
 import VoiceModelManagement from './components/VoiceModelManagement.vue'
+import { MAX_GENERATION_CHARACTERS } from './constants'
 import { generateAudio, generateDialogueAudio, normalizeText, type DialogueAudioInput, type GeneratedAudio } from './services/ttsApi'
 
 type AppView = 'tts' | 'podcast' | 'library' | 'production' | 'users' | 'server' | 'models' | 'profile'
@@ -65,6 +66,7 @@ const scriptInput = ref<HTMLTextAreaElement | null>(null)
 const audioPlayer = ref<HTMLAudioElement | null>(null)
 const characterCount = computed(() => new Intl.NumberFormat('es-MX').format(scriptText.value.length))
 const estimatedDuration = computed(() => formatTime(Math.ceil(scriptText.value.length / 14)))
+const exceedsCharacterLimit = computed(() => scriptText.value.length > MAX_GENERATION_CHARACTERS)
 const playbackProgress = computed(() =>
   duration.value > 0 ? Math.min((currentTime.value / duration.value) * 100, 100) : 0,
 )
@@ -90,13 +92,36 @@ function setPageNotice(message: string, type: 'success' | 'error' | 'info' = 'in
   pageNotice.value = { type, message }
 }
 
+function clearAudioResult() {
+  if (audioPlayer.value && !audioPlayer.value.paused) audioPlayer.value.pause()
+  if (audioUrl.value) URL.revokeObjectURL(audioUrl.value)
+  audioResult.value = null
+  audioUrl.value = null
+  isPlaying.value = false
+  currentTime.value = 0
+  duration.value = 0
+}
+
+function clearPodcastResult() {
+  if (podcastAudioUrl.value) URL.revokeObjectURL(podcastAudioUrl.value)
+  podcastResult.value = null
+  podcastAudioUrl.value = null
+  pageNotice.value = null
+}
+
+watch([scriptText, selectedVoice, speed], () => {
+  if (!audioResult.value) return
+  clearAudioResult()
+  if (feedback.value?.type === 'success') feedback.value = null
+})
+
 async function handlePodcastGenerate(input: DialogueAudioInput) {
   podcastGenerating.value = true
   pageNotice.value = null
+  clearPodcastResult()
 
   try {
     const result = await generateDialogueAudio(input)
-    if (podcastAudioUrl.value) URL.revokeObjectURL(podcastAudioUrl.value)
     podcastResult.value = result
     podcastAudioUrl.value = URL.createObjectURL(result.blob)
     backendConnected.value = true
@@ -114,7 +139,12 @@ async function handleGenerate() {
     feedback.value = { type: 'error', message: 'Escribe el texto que deseas convertir a audio.' }
     return
   }
+  if (exceedsCharacterLimit.value) {
+    feedback.value = { type: 'error', message: `Reduce el texto a ${MAX_GENERATION_CHARACTERS.toLocaleString('es-MX')} caracteres o menos.` }
+    return
+  }
 
+  clearAudioResult()
   generating.value = true
   feedback.value = null
 
@@ -148,12 +178,20 @@ async function handleNormalize() {
     feedback.value = { type: 'error', message: 'Escribe el texto que deseas normalizar.' }
     return
   }
+  if (exceedsCharacterLimit.value) {
+    feedback.value = { type: 'error', message: `Reduce el texto a ${MAX_GENERATION_CHARACTERS.toLocaleString('es-MX')} caracteres o menos.` }
+    return
+  }
 
   normalizing.value = true
   feedback.value = null
 
   try {
-    scriptText.value = await normalizeText(scriptText.value)
+    const normalizedText = await normalizeText(scriptText.value)
+    if (normalizedText.length > MAX_GENERATION_CHARACTERS) {
+      throw new Error(`El texto normalizado supera el límite de ${MAX_GENERATION_CHARACTERS.toLocaleString('es-MX')} caracteres.`)
+    }
+    scriptText.value = normalizedText
     backendConnected.value = true
     feedback.value = { type: 'success', message: 'Pronunciación normalizada.' }
   } catch (error) {
@@ -174,7 +212,12 @@ async function insertPause() {
   const start = input.selectionStart
   const end = input.selectionEnd
   const pause = '\n\n'
-  scriptText.value = `${scriptText.value.slice(0, start)}${pause}${scriptText.value.slice(end)}`
+  const updatedText = `${scriptText.value.slice(0, start)}${pause}${scriptText.value.slice(end)}`
+  if (updatedText.length > MAX_GENERATION_CHARACTERS) {
+    feedback.value = { type: 'error', message: `La pausa superaría el límite de ${MAX_GENERATION_CHARACTERS.toLocaleString('es-MX')} caracteres.` }
+    return
+  }
+  scriptText.value = updatedText
 
   await nextTick()
   input.focus()
@@ -203,8 +246,8 @@ function syncPlayback() {
 }
 
 onBeforeUnmount(() => {
-  if (audioUrl.value) URL.revokeObjectURL(audioUrl.value)
-  if (podcastAudioUrl.value) URL.revokeObjectURL(podcastAudioUrl.value)
+  clearAudioResult()
+  clearPodcastResult()
 })
 </script>
 
@@ -494,9 +537,11 @@ onBeforeUnmount(() => {
               <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2">
                 <label for="script-text" class="text-xs font-extrabold uppercase tracking-wider text-montrer">Texto de Entrada</label>
                 <div class="flex items-center gap-2 text-xs font-medium text-gray-500">
-                  <span>{{ characterCount }} caracteres</span>
+                  <span :class="exceedsCharacterLimit ? 'font-bold text-red-700' : ''">
+                    {{ characterCount }} / {{ MAX_GENERATION_CHARACTERS.toLocaleString('es-MX') }} caracteres
+                  </span>
                   <span aria-hidden="true">•</span>
-                  <span>~{{ estimatedDuration }} estimados</span>
+                  <span>Duración aproximada: ~{{ estimatedDuration }}</span>
                 </div>
               </div>
 
@@ -505,9 +550,18 @@ onBeforeUnmount(() => {
                 ref="scriptInput"
                 v-model="scriptText"
                 rows="7"
+                :maxlength="MAX_GENERATION_CHARACTERS"
+                :disabled="generating || normalizing"
+                aria-describedby="script-hint"
                 class="w-full resize-y rounded-lg border border-gray-200 p-3 text-sm leading-6 text-gray-800 outline-none transition placeholder:text-gray-400 focus:border-montrer focus:ring-1 focus:ring-montrer"
                 placeholder="Escribe o pega aquí el texto para convertir a audio..."
               />
+              <p id="script-hint" class="mt-1 text-xs text-gray-500">
+                La duración es una aproximación; puede variar según la voz, el ritmo y la pronunciación.
+              </p>
+              <p v-if="!scriptText.trim()" class="mt-1 text-xs font-medium text-amber-800" role="status">
+                Escribe el texto que deseas convertir a audio.
+              </p>
 
               <div class="mt-3 flex flex-col items-stretch justify-between gap-3 border-t border-gray-100 pt-3 sm:flex-row sm:items-center">
                 <div class="flex flex-wrap items-center gap-2">
@@ -525,7 +579,8 @@ onBeforeUnmount(() => {
                   </button>
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1.5 rounded border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-800 transition hover:bg-montrer-soft"
+                    class="inline-flex items-center gap-1.5 rounded border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-800 transition hover:bg-montrer-soft disabled:cursor-wait disabled:opacity-60"
+                    :disabled="normalizing || generating"
                     @click="insertPause"
                   >
                     <svg class="size-3.5 text-montrer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -538,7 +593,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="inline-flex items-center justify-center gap-2 rounded-lg bg-montrer px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-montrer-dark disabled:cursor-wait disabled:opacity-70"
-                  :disabled="generating || normalizing || !scriptText.trim()"
+                  :disabled="generating || normalizing || !scriptText.trim() || exceedsCharacterLimit"
                   @click="handleGenerate"
                 >
                   <svg v-if="generating" class="size-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -560,6 +615,7 @@ onBeforeUnmount(() => {
                 <select
                   id="voice-model"
                   v-model="selectedVoice"
+                  :disabled="generating || normalizing"
                   class="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm font-medium outline-none focus:border-montrer focus:ring-1 focus:ring-montrer"
                 >
                   <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.label }}</option>
@@ -575,6 +631,7 @@ onBeforeUnmount(() => {
                     min="0.8"
                     max="1.4"
                     step="0.1"
+                    :disabled="generating || normalizing"
                     class="w-full accent-montrer"
                   />
                   <span class="min-w-9 text-xs font-bold text-montrer-dark">{{ speed.toFixed(1) }}x</span>
@@ -693,6 +750,7 @@ onBeforeUnmount(() => {
           :result-url="podcastAudioUrl"
           @back="navigateTo('tts')"
           @generate="handlePodcastGenerate"
+          @invalidate="clearPodcastResult"
         />
         <AudioLibrary v-else-if="activeView === 'library'" />
         <ProductionDashboard v-else-if="activeView === 'production'" />
